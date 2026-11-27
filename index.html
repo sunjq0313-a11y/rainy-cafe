@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>雨夜 · 河畔喫茶</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0a0e18;}
+  #app{position:fixed;inset:0;}
+  canvas{display:block;touch-action:none;cursor:grab;}
+  canvas.dragging{cursor:grabbing;}
+  #boot{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+        color:#8fa2c0;font:13px/1.7 system-ui,-apple-system,"PingFang SC",sans-serif;
+        letter-spacing:.18em;pointer-events:none;transition:opacity .8s;}
+  #boot.gone{opacity:0;}
+  #weather,#day,#style{position:fixed;right:22px;bottom:22px;z-index:9;
+    display:flex;align-items:center;gap:9px;padding:9px 15px 9px 13px;border:1px solid rgba(150,180,220,.28);
+    border-radius:999px;background:rgba(12,20,32,.62);backdrop-filter:blur(8px);
+    color:#c8d8ec;font:13px/1 system-ui,-apple-system,"PingFang SC",sans-serif;letter-spacing:.12em;
+    cursor:pointer;user-select:none;transition:background .25s,border-color .25s,color .25s;}
+  #weather:hover,#day:hover,#style:hover{background:rgba(22,34,52,.8);border-color:rgba(170,200,235,.45);color:#e6f0fb;}
+  #weather .dot,#day .dot,#style .dot{width:7px;height:7px;border-radius:50%;background:#7fc4ff;box-shadow:0 0 8px #7fc4ff;transition:background .25s,box-shadow .25s;}
+  #weather.clear .dot{background:#ffd28a;box-shadow:0 0 8px #ffd28a;}
+  #day{bottom:70px;}
+  #style{bottom:118px;}
+  #day .dot{background:#ffd28a;box-shadow:0 0 8px #ffd28a;}
+  #day.day .dot{background:#fff3cf;box-shadow:0 0 10px #fff3cf;}
+  #weather.snow .dot{background:#ffffff;box-shadow:0 0 10px #dceeff;}
+  #style.ink .dot{background:#b3ab9b;box-shadow:0 0 8px #b3ab9b;}
+  #style.manga .dot{background:#d8b98a;box-shadow:0 0 8px #d8b98a;}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="boot">雨 夜 · 河 畔 喫 茶</div>
+<button id="weather" type="button" aria-label="切换天气"><span class="dot"></span><span id="weatherLabel">雨</span></button>
+<button id="style" type="button" aria-label="切换视觉风格"><span class="dot"></span><span id="styleLabel">三渲二</span></button>
+<button id="day" type="button" aria-label="切换昼夜"><span class="dot"></span><span id="dayLabel">夜</span></button>
+<script type="module">
+import { createCore } from './src/core.js?v=20261127g';
+import { createWorld } from './src/world.js?v=20261127g';
+import { createScene } from './src/scene.js?v=20261127g';
+import { createWeather } from './src/weather.js?v=20261127g';
+import { createSceneProps } from './src/scene-props.js?v=20261127g';
+import { createCharacter } from './src/character.js?v=20261127g';
+import { createCombat } from './src/combat.js?v=20261127g';
+import { createCamera } from './src/camera.js?v=20261127g';
+import { createInteract } from './src/interact.js?v=20261127g';
+import { createQuest } from './src/quest.js?v=20261127g';
+import { createStyle } from './src/style.js?v=20261127g';
+
+/* =========================================================================
+   雨夜 · 河畔喫茶 —— 三渲二微缩场景 v2
+   18×18 底座 / 小河与小桥 / 错层建筑 / 有轨电车 / 天桥 / 露台
+   后处理：辉光 + 色散 + 暗角 + 颗粒；可切换晴雨
+   ========================================================================= */
+
+/* ---------- 0. 载入 three ---------- */
+const CDN = [
+  './three.module.js',
+  'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js',
+  'https://unpkg.com/three@0.160.0/build/three.module.js',
+];
+let THREE = null;
+for (const url of CDN) {
+  try { THREE = await import(url); break; } catch (e) { /* next */ }
+}
+const boot = document.getElementById('boot');
+if (!THREE) {
+  boot.textContent = 'three.js 加载失败，请检查网络后刷新';
+  throw new Error('three.js unavailable');
+}
+
+const QS = (() => { try { return new URLSearchParams(location.search); } catch (e) { return new URLSearchParams(''); } })();
+const DBG = QS.get('dbg') || '';
+window.__ERR__ = [];
+addEventListener('error', (e) => { if (window.__ERR__.length < 6) window.__ERR__.push(String(e.message || e.error)); });
+addEventListener('unhandledrejection', (e) => { if (window.__ERR__.length < 6) window.__ERR__.push('rej:' + String(e.reason)); });
+
+
+const clock = new THREE.Clock();
+
+/* ---------- 装配：ctx 是唯一共享上下文，按 core → world → scene → weather → scene-props
+      → character → combat → camera → interact 顺序构造 ---------- */
+const ctx = {
+  THREE, QS, DBG,
+  scene: null, renderer: null, camera: null, materials: {},
+  world: null, collision: {}, actor: null, hud: null,
+  state: { T: 0, wetness: 0, inCafeF: 0 },
+  api: { core: null, world: null, scene: null, sceneProps: null, weather: null,
+         character: null, combat: null, camera: null, interact: null, quest: null },
+};
+ctx.api.core = createCore(ctx);
+ctx.renderer = ctx.api.core.renderer;
+ctx.camera = ctx.api.core.camera;
+ctx.scene = ctx.api.core.scene;
+ctx.materials = ctx.api.core.materials;
+ctx.api.world = createWorld(ctx);
+ctx.world = ctx.api.world.world;
+ctx.collision = ctx.api.world.collision;
+ctx.api.scene = createScene(ctx);
+ctx.api.weather = createWeather(ctx);
+ctx.api.sceneProps = createSceneProps(ctx);   // 需在 weather 之后：要引用天气已建好的材质（河面 / 天空）
+ctx.api.world.finalize();           // 收尾：自动去穿模 + 悬空小盒子清理（需场景已建）
+ctx.api.character = createCharacter(ctx);
+ctx.actor = ctx.api.character.actor;
+ctx.collision.freeSpawn();          // 出生点脱困（原在碰撞段末尾、角色创建后执行）
+ctx.api.combat = createCombat(ctx);
+ctx.api.camera = createCamera(ctx);
+ctx.api.interact = createInteract(ctx);
+ctx.hud = ctx.api.interact.hud;
+ctx.api.quest = createQuest(ctx);   // 需在 interact 之后：彩蛋拾取复用它的 E 键扩展点与提示条
+ctx.api.style = createStyle(ctx);   // 需在 quest 之后：水墨风格要保住纸灯的暖色
+
+window.__SCENE__ = { scene: ctx.scene, camera: ctx.camera, renderer: ctx.renderer, world: ctx.world, orbit: ctx.api.camera.orbit, THREE, style: ctx.api.style };
+
+/* ---------- 主循环装配（顺序与拆分前的主循环一致） ---------- */
+function animate() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  ctx.api.weather.tick(dt);            // 时间 / 天气参数 / 环境光天空 / 曝光 / 雪
+  ctx.api.character.update(dt);        // 角色动画 / 移动 / 碰撞 / 贴地 / 提示条
+  ctx.api.camera.update(dt);           // 相机跟随 / 遮挡透明 / 自动回位
+  ctx.api.interact.update(dt);         // 交互提示
+  ctx.api.quest.update(dt);            // 彩蛋收集 / 10 种动画反馈 / 全收集结算（在 interact 之后覆盖 E 提示）
+  ctx.api.core.updateReflectionTick(); // 平面反射（隔帧）
+  ctx.api.weather.update(dt);          // 雨雪 / 涟漪 / 落叶 / 鱼 / 河面 / 雾
+  ctx.api.scene.update(dt);            // 招牌闪烁 / 室内压暗 / 自动门 / 露台灯串
+  ctx.api.sceneProps.update(dt);       // 电车运行循环
+  ctx.api.style.tick(dt);              // 视觉风格系数（在三渲二下为恒等，不改变基准画面）
+  ctx.api.core.render(dt);             // 后处理渲染
+}
+
+ctx.renderer.setAnimationLoop(animate);
+requestAnimationFrame(() => {
+  boot.classList.add('gone');
+  setTimeout(() => boot.remove(), 1400);
+});
+</script>
+</body>
+</html>
